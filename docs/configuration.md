@@ -41,7 +41,26 @@ routes:
 
 Set `server.address` in the configuration file. Use `:8080` to listen on all interfaces.
 
-For local development, prefer `127.0.0.1:8080` to avoid exposing the listener on external network interfaces.
+For local development on the host, prefer `127.0.0.1:8080` to avoid exposing the listener on external network interfaces.
+
+## Docker
+
+Set `server.address` to `":8080"` so Gorpx accepts traffic on the container's
+network interfaces. Publish the same container port with Docker. For example,
+`-p 127.0.0.1:8080:8080` makes the published port accessible on the host's
+loopback interface. If you change the YAML port, update the container port in
+the mapping.
+
+Mount your YAML file at `/app/gorpx.yaml`, or pass `-config /path/to/file.yaml`
+after the image name to use a different mounted path. The working directory is
+`/app`, so a relative static root such as `./public` resolves to `/app/public`.
+A bind mount or named volume can supply the static directory. The container's
+non-root user needs read access to the YAML file and static files, and traverse
+access to the static directories. Both mounts can be read-only.
+
+An upstream address using `localhost` refers to the Gorpx container. Use an
+address reachable from the container, such as the upstream container's name
+on a shared user-defined Docker network.
 
 ## Routes
 
