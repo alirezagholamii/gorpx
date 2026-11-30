@@ -113,6 +113,35 @@ before merging.
 
 For larger features or architectural changes, consider opening an issue for discussion first.
 
+## Preparing a stable release
+
+1. After the release PR merges and CI passes on the exact `main` commit, open
+   **Actions → Release → Run workflow** on `main`. Verify the five `dev-<sha>`
+   archives and `SHA256SUMS` from the build artifact. This rehearsal only
+   builds and uploads an Actions artifact.
+2. Create and push the stable tag for the reviewed commit. The **Release**
+   workflow validates the tag, builds the versioned archives, and prepares a
+   draft GitHub release with the archives and checksum manifest attached.
+3. Once **Prepare draft GitHub Release** succeeds, open **Releases** on GitHub
+   and edit the draft. Confirm the remote tag points to the reviewed `main`
+   commit. In the output below, compare the tag SHA for a lightweight tag or
+   the peeled commit (`^{}`) for an annotated tag.
+
+   ```bash
+   git ls-remote origin refs/tags/v1.0.0 'refs/tags/v1.0.0^{}'
+   ```
+4. Download the five attached archives and `SHA256SUMS` into one directory.
+   Check that the manifest lists Linux amd64 and arm64, macOS amd64 and
+   arm64, and Windows amd64 archives for the release tag. Run
+   `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
+5. Review the release notes and stable release settings, then click
+   **Publish release** on GitHub.
+
+If the draft step fails during upload, check **Releases** before retrying.
+The workflow stops when a draft or release already exists for the tag. If a
+failed run left an incomplete draft, review it and remove only that draft
+before rerunning the failed job. Keep the tag in place.
+
 ## Security
 
 Please avoid publishing sensitive security vulnerabilities in public issues. Until a private reporting channel is configured, contact the maintainer privately.

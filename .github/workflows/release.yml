@@ -124,11 +124,14 @@ jobs:
           path: ${{ runner.temp }}/gorpx-release
           if-no-files-found: error
 
-  publish:
-    name: Publish GitHub Release
+  draft:
+    name: Prepare draft GitHub Release
     needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-draft-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -143,16 +146,22 @@ jobs:
         working-directory: release
         run: sha256sum -c SHA256SUMS
 
-      - name: Publish release with assets
+      - name: Create draft release with assets
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.build.outputs.revision }}
         shell: bash
         run: |
+          release_tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$release_tags"; then
+            echo "A release or draft already exists for $GITHUB_REF_NAME. Review it in GitHub Releases." >&2
+            exit 1
+          fi
+
           tag_revision=$(gh api "repos/$GH_REPO/commits/tags/$GITHUB_REF_NAME" --jq .sha)
           if [[ "$tag_revision" != "$REVISION" ]]; then
             echo "The remote tag no longer points to the built commit." >&2
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/gorpx_* release/SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes release/gorpx_* release/SHA256SUMS
