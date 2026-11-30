@@ -322,6 +322,43 @@ func TestIntegrationBodyReadTimeout(t *testing.T) {
 			t.Errorf("health status = %d, reused connection = %t, want 200 on the same connection", resp.StatusCode, reused)
 		}
 	})
+
+	t.Run("server cleanup preserves keep-alive", func(t *testing.T) {
+		client.CloseIdleConnections()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gorpx.URL+"/health", strings.NewReader("complete body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || string(body) != "OK" {
+			t.Fatalf("health status = %d, body = %q, error = %v, want 200 and OK", resp.StatusCode, body, err)
+		}
+
+		// Wait past the body deadline before checking that the idle connection
+		// is still available for the next request.
+		time.Sleep(readTimeout)
+		var reused bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		})
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, gorpx.URL+"/health", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err = client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !reused {
+			t.Errorf("health status = %d, reused connection = %t, want 200 on the same connection", resp.StatusCode, reused)
+		}
+	})
 }
 
 func TestIntegrationUpstreamUnavailable(t *testing.T) {
