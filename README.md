@@ -125,6 +125,43 @@ Requests to `/api/` are forwarded to the configured upstream. Requests to `/stat
 
 Routes preserve their incoming URL prefix when proxying. For example, `/api/users` is forwarded as `/api/users`.
 
+### Run with Docker
+
+From the repository root, build the image:
+
+```sh
+docker build -t gorpx:local .
+```
+
+Save this example as `gorpx.docker.yaml` to serve the repository's `public` directory:
+
+```yaml
+server:
+  address: ":8080"
+
+routes:
+  - path: /static/
+    root: /app/public
+```
+
+Mount the configuration and static files read-only, and publish the port on
+the host's loopback interface:
+
+```sh
+docker run --rm -d --name gorpx --stop-timeout 15 \
+  -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,source=$PWD/gorpx.docker.yaml,target=/app/gorpx.yaml,readonly" \
+  --mount "type=bind,source=$PWD/public,target=/app/public,readonly" \
+  gorpx:local
+curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/static/hello.txt
+docker stop gorpx
+```
+
+The 15-second stop timeout gives Gorpx time to finish its graceful shutdown.
+See the [Docker configuration guide](docs/configuration.md#docker) for paths,
+permissions, and upstream addresses inside the container.
+
 ## Documentation
 
 - [Configuration](docs/configuration.md)
