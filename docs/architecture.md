@@ -38,7 +38,7 @@ Client
 net/http server
   |
   v
-Logging -> Request ID -> Body size limit -> Body read deadline
+Logging -> Request ID -> Body read deadline -> Body size limit
   |
   v
 Server mux
@@ -52,7 +52,8 @@ Server mux
                           +-- No match       -> 404 Not Found
 ```
 
-The body read deadline applies to each read from the client. Static routes
+The body read deadline applies to each read from the client and bounds HTTP/1
+request-body cleanup when the handler leaves data unread. Static routes
 serve files under their configured roots. Proxy routes select upstreams in
 round-robin order and rebuild the forwarding headers. Optional active probes
 update which upstreams are eligible for selection. If no upstream is eligible,

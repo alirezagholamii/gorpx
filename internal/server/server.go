@@ -61,9 +61,9 @@ func NewWithHealth(
 		Addr: cfg.Server.Address,
 		Handler: middleware.Logging(
 			middleware.RequestID(
-				middleware.BodyLimit(
-					middleware.BodyReadTimeout(mux, bodyReadTimeout),
-					cfg.Server.MaxBodyBytes,
+				middleware.BodyReadTimeout(
+					middleware.BodyLimit(mux, cfg.Server.MaxBodyBytes),
+					bodyReadTimeout,
 				),
 			),
 			slog.Default(),

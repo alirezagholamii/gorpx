@@ -241,7 +241,7 @@ All timeout settings are optional.
 | Setting | Default | Description |
 |---|---|---|
 | `read_header_timeout` | `5s` | Maximum time allowed to read incoming HTTP request headers |
-| `body_read_timeout` | `30s` | Maximum time Gorpx waits for each read from the client's request body |
+| `body_read_timeout` | `30s` | Maximum time Gorpx waits for each request-body read or for HTTP/1 request-body cleanup |
 | `idle_timeout` | `60s` | Maximum time to wait for another request on an idle keep-alive connection |
 
 ### Supported duration formats
@@ -268,6 +268,11 @@ take longer than this setting in total while reads keep making progress. If a
 body read times out after forwarding starts, the upstream may already have
 received part of the body. The client may receive a proxy error or a closed
 connection.
+
+For HTTP/1, Gorpx also starts the deadline before dispatching a request with a
+body. If the handler leaves data unread, the HTTP server's cleanup uses the
+active deadline. Once the handler reads to the end of the body, Gorpx clears
+the deadline.
 
 Gorpx deliberately avoids a general write timeout for now to preserve streaming behaviour.
 
