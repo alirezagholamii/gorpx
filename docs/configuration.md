@@ -320,6 +320,47 @@ Gorpx uses Go's `http.Server.MaxHeaderBytes` setting to limit incoming request h
 
 The HTTP server may use a small amount of additional internal buffering beyond the configured header limit.
 
+## HTTP rate limiting
+
+Add a `rate_limit` block under `server` to enable request rate limiting.
+
+```yaml
+server:
+  rate_limit:
+    requests_per_second: 10
+    burst: 20
+    max_clients: 10000
+```
+
+| Field | Description |
+|---|---|
+| `requests_per_second` | Required positive integer. Tokens added to each client's bucket per second. |
+| `burst` | Required positive integer, up to 9,223,372,036 on 64-bit builds. Bucket capacity and the number of immediate requests a full bucket allows. |
+| `max_clients` | Positive integer. Maximum number of client buckets per instance. Defaults to 10,000 when omitted or set to YAML `null`. |
+
+Rate limiting is disabled when the block is omitted or set to YAML `null`.
+Each direct TCP peer IP
+gets a bucket shared across all configured proxy and static routes in a Gorpx
+instance. A new bucket starts full and each admitted request uses one token,
+including requests that the configured router redirects or answers with a 404.
+The built-in `GET` and `HEAD` handlers for `/` and `/health` bypass the limiter,
+as do active upstream probes. A body whose declared size exceeds the configured
+limit receives HTTP 413 before spending a token.
+
+Clients behind the same NAT or forward proxy share a budget. If Gorpx runs
+behind an ingress proxy or load balancer, the limiter sees that proxy's TCP
+peer address. Gorpx derives the bucket solely from that address, ignoring
+incoming `Forwarded` and `X-Forwarded-For` values. Enforce end-user IP limits
+at the ingress when it provides the client identity.
+
+When a bucket has fewer than one token, Gorpx returns HTTP 429 with
+`Retry-After` in whole seconds, rounded up. Requests sharing the same IP can
+compete for the next token. When the client table is full, a new peer can
+reclaim the oldest entry once enough time has passed since its last admitted
+request to refill the entire bucket. If an entry cannot be reclaimed, a new
+peer receives HTTP 503 without a `Retry-After` header. Both responses carry a
+request ID and `Cache-Control: no-store`.
+
 ## HTTP request logging
 
 Gorpx uses Go's `log/slog` package for structured HTTP request logging.

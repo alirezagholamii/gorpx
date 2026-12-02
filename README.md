@@ -16,6 +16,7 @@ Built for simplicity, Gorpx provides configurable routing, structured logging, a
 - Graceful shutdown for HTTP requests and upgraded connections
 - Basic upstream error handling
 - Optional active upstream health checks
+- Optional per-IP request rate limiting ([configuration](docs/configuration.md#http-rate-limiting))
 
 ## Getting Started
 

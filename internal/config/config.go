@@ -7,12 +7,19 @@ import (
 )
 
 type Server struct {
-	Address           string `yaml:"address"`
-	ReadHeaderTimeout string `yaml:"read_header_timeout"`
-	BodyReadTimeout   string `yaml:"body_read_timeout"`
-	IdleTimeout       string `yaml:"idle_timeout"`
-	MaxHeaderBytes    int    `yaml:"max_header_bytes"`
-	MaxBodyBytes      int64  `yaml:"max_body_bytes"`
+	Address           string     `yaml:"address"`
+	ReadHeaderTimeout string     `yaml:"read_header_timeout"`
+	BodyReadTimeout   string     `yaml:"body_read_timeout"`
+	IdleTimeout       string     `yaml:"idle_timeout"`
+	MaxHeaderBytes    int        `yaml:"max_header_bytes"`
+	MaxBodyBytes      int64      `yaml:"max_body_bytes"`
+	RateLimit         *RateLimit `yaml:"rate_limit"`
+}
+
+type RateLimit struct {
+	RequestsPerSecond RateLimitInt  `yaml:"requests_per_second"`
+	Burst             RateLimitInt  `yaml:"burst"`
+	MaxClients        *RateLimitInt `yaml:"max_clients"`
 }
 
 type HealthCheck struct {
