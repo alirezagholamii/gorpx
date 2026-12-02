@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -66,6 +67,20 @@ func Validate(cfg Config) error {
 			"max_body_bytes must not be negative: %d",
 			cfg.Server.MaxBodyBytes,
 		)
+	}
+
+	if limit := cfg.Server.RateLimit; limit != nil {
+		if limit.RequestsPerSecond <= 0 {
+			return fmt.Errorf("server.rate_limit.requests_per_second must be greater than zero")
+		}
+		// The limiter represents each token in billionths.
+		const maxBurst = math.MaxInt64 / int64(time.Second)
+		if limit.Burst <= 0 || int64(limit.Burst) > maxBurst {
+			return fmt.Errorf("server.rate_limit.burst %d is outside the range 1 to %d", limit.Burst, maxBurst)
+		}
+		if limit.MaxClients != nil && *limit.MaxClients <= 0 {
+			return fmt.Errorf("server.rate_limit.max_clients must be greater than zero")
+		}
 	}
 
 	if len(cfg.Routes) == 0 {

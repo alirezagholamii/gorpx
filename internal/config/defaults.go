@@ -27,6 +27,13 @@ func ApplyDefaults(cfg Config) Config {
 		cfg.Server.MaxBodyBytes = defaults.Server.MaxBodyBytes
 	}
 
+	if limit := cfg.Server.RateLimit; limit != nil && limit.MaxClients == nil {
+		updated := *limit
+		maxClients := RateLimitInt(10_000)
+		updated.MaxClients = &maxClients
+		cfg.Server.RateLimit = &updated
+	}
+
 	cfg.Routes = slices.Clone(cfg.Routes)
 	for i := range cfg.Routes {
 		hc := cfg.Routes[i].HealthCheck

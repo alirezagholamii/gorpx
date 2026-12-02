@@ -131,6 +131,122 @@ func TestIntegration(t *testing.T) {
 	}
 }
 
+func TestIntegrationRateLimit(t *testing.T) {
+	var upstreamRequests atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Server: config.Server{Address: "127.0.0.1:8080", MaxBodyBytes: 4},
+		Routes: []config.Route{
+			{Path: "/api/", Upstreams: []string{upstream.URL}},
+			{Path: "/static/", Root: root},
+		},
+	}
+
+	type requestCase struct {
+		name         string
+		method       string
+		path         string
+		body         string
+		forwardedFor string
+		status       int
+	}
+	tests := []struct {
+		name         string
+		limit        *config.RateLimit
+		requests     []requestCase
+		wantUpstream int64
+	}{
+		{
+			name: "disabled",
+			requests: []requestCase{
+				{name: "first proxy request", method: "GET", path: "/api/", status: 204},
+				{name: "second proxy request", method: "GET", path: "/api/", status: 204},
+			},
+			wantUpstream: 2,
+		},
+		{
+			name:  "enabled with static admission",
+			limit: &config.RateLimit{RequestsPerSecond: 1, Burst: 1},
+			requests: []requestCase{
+				{name: "static request spends token", method: "GET", path: "/static/hello.txt", status: 200},
+				{name: "proxy shares budget", method: "GET", path: "/api/", forwardedFor: "203.0.113.11", status: 429},
+				{name: "static is also limited", method: "GET", path: "/static/hello.txt", status: 429},
+				{name: "health GET", method: "GET", path: "/health", status: 200},
+				{name: "health HEAD", method: "HEAD", path: "/health", status: 200},
+				{name: "greeting", method: "GET", path: "/", status: 200},
+				{name: "declared body limit takes precedence", method: "POST", path: "/api/", body: "too large", status: 413},
+			},
+		},
+		{
+			name:  "enabled with proxy admission",
+			limit: &config.RateLimit{RequestsPerSecond: 1, Burst: 1},
+			requests: []requestCase{
+				{name: "proxy request spends token", method: "GET", path: "/api/", status: 204},
+				{name: "static shares proxy budget", method: "GET", path: "/static/hello.txt", status: 429},
+			},
+			wantUpstream: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg.Server.RateLimit = tt.limit
+			before := upstreamRequests.Load()
+			srv, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gorpx := httptest.NewServer(srv.Handler)
+			defer gorpx.Close()
+			client := gorpx.Client()
+			client.Timeout = 5 * time.Second
+
+			for _, request := range tt.requests {
+				t.Run(request.name, func(t *testing.T) {
+					req, err := http.NewRequest(request.method, gorpx.URL+request.path, strings.NewReader(request.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("X-Forwarded-For", request.forwardedFor)
+					req.Header.Set("X-Request-ID", "client-supplied")
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer resp.Body.Close()
+					body, err := io.ReadAll(resp.Body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if resp.StatusCode != request.status {
+						t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, request.status, body)
+					}
+					if request.status == http.StatusTooManyRequests {
+						if id := resp.Header.Get("X-Request-ID"); id == "" || id == "client-supplied" {
+							t.Errorf("X-Request-ID = %q, want a generated request ID", id)
+						}
+						if resp.Header.Get("Retry-After") != "1" || string(body) != "Too Many Requests\n" {
+							t.Errorf("unexpected rate limit response: headers %v, body %q", resp.Header, body)
+						}
+					}
+				})
+			}
+			if got := upstreamRequests.Load() - before; got != tt.wantUpstream {
+				t.Errorf("upstream requests = %d, want %d", got, tt.wantUpstream)
+			}
+		})
+	}
+}
+
 func TestIntegrationStreamedBodyLimit(t *testing.T) {
 	received := make(chan int64, 1)
 

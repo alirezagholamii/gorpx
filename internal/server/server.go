@@ -45,6 +45,10 @@ func NewWithHealth(
 		return nil, nil, fmt.Errorf("create router: %w", err)
 	}
 
+	if limit := cfg.Server.RateLimit; limit != nil {
+		routes = middleware.RateLimit(routes, int(limit.RequestsPerSecond), int(limit.Burst), int(*limit.MaxClients))
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {

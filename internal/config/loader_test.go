@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -134,5 +135,64 @@ routes:
 			cfg.Server.MaxBodyBytes,
 			10<<20,
 		)
+	}
+}
+
+func TestLoadRateLimit(t *testing.T) {
+	const routes = "\nroutes:\n  - path: /api/\n    upstreams: [http://localhost:3000]\n"
+	const valid = "\n    requests_per_second: 10\n    burst: 20\n"
+	tests := []struct {
+		name    string
+		block   string
+		wantMax RateLimitInt
+		wantErr string
+	}{
+		{name: "omitted"},
+		{name: "null block", block: " null\n"},
+		{name: "default capacity", block: valid, wantMax: 10_000},
+		{name: "null capacity", block: valid + "    max_clients: null\n", wantMax: 10_000},
+		{name: "custom capacity", block: valid + "    max_clients: 25\n", wantMax: 25},
+		{name: "empty block", block: " {}\n", wantErr: "requests_per_second"},
+		{name: "zero rate", block: "\n    requests_per_second: 0\n    burst: 20\n", wantErr: "requests_per_second"},
+		{name: "negative burst", block: "\n    requests_per_second: 10\n    burst: -1\n", wantErr: "burst"},
+		{name: "burst overflow", block: "\n    requests_per_second: 10\n    burst: 9223372037\n", wantErr: "9223372037"},
+		{name: "fractional rate", block: "\n    requests_per_second: 1.5\n    burst: 20\n", wantErr: "must be an integer"},
+		{name: "zero capacity", block: valid + "    max_clients: 0\n", wantErr: "max_clients"},
+		{name: "unknown field", block: valid + "    max_client: 25\n", wantErr: "field max_client not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			yaml := "server:\n  address: ':8080'\n"
+			if tt.block != "" {
+				yaml += "  rate_limit:" + tt.block
+			}
+			path := filepath.Join(t.TempDir(), "gorpx.yaml")
+			if err := os.WriteFile(path, []byte(yaml+routes), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			limit := cfg.Server.RateLimit
+			if tt.wantMax == 0 {
+				if limit != nil {
+					t.Fatalf("rate limit = %+v, want nil", limit)
+				}
+				return
+			}
+			if limit == nil || limit.RequestsPerSecond != 10 || limit.Burst != 20 || limit.MaxClients == nil {
+				t.Fatalf("rate limit = %+v, want rate 10, burst 20 and a client cap", limit)
+			}
+			if *limit.MaxClients != tt.wantMax {
+				t.Errorf("max_clients = %d, want %d", *limit.MaxClients, tt.wantMax)
+			}
+		})
 	}
 }

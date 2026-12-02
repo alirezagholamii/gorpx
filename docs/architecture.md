@@ -46,7 +46,7 @@ Server mux
   +-- GET / and HEAD /             -> built-in greeting
   +-- GET /health and HEAD /health -> built-in health response
   |
-  +-- Other requests -> configured route mux
+  +-- Other requests -> optional rate limiter -> configured route mux
                           +-- Static handler -> open files within the configured root
                           +-- Proxy handler  -> select and forward to an upstream
                           +-- No match       -> 404 Not Found
@@ -58,6 +58,11 @@ serve files under their configured roots. Proxy routes select upstreams in
 round-robin order and rebuild the forwarding headers. Optional active probes
 update which upstreams are eligible for selection. If no upstream is eligible,
 the proxy returns HTTP 503.
+
+The optional rate limiter keeps a bounded, in-memory token bucket table keyed
+by the TCP peer IP. It reclaims fully refilled entries on demand when the table
+reaches capacity. Quota and capacity rejections occur before configured route
+dispatch and go through the existing request ID and logging middleware.
 
 See the [configuration reference](configuration.md) for route syntax, limits,
 timeouts, and health-check settings.
