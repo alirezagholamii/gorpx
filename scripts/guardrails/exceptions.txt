@@ -1,3 +1,5 @@
 # Maintainer-reviewed exceptions, one per line: <identifier> <specific reason>
 # Copy the identifier from the verifier output after reviewing its change.
 new-skip:92c2beed5d245832f80e5bad Keep live model calls opt-in during the regular Go test suite.
+module:78f02dde55b1e298f054e805 Add the Prometheus client for the metrics endpoint.
+module:edc69c0d688a11ea88de36b6 Record checksums for the Prometheus client and its dependencies.
