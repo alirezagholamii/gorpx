@@ -17,6 +17,7 @@ Built for simplicity, Gorpx provides configurable routing, structured logging, a
 - Basic upstream error handling
 - Optional active upstream health checks
 - Optional per-IP request rate limiting ([configuration](docs/configuration.md#http-rate-limiting))
+- Optional Prometheus HTTP and upstream health metrics on a loopback listener ([configuration](docs/configuration.md#metrics))
 
 ## Getting Started
 

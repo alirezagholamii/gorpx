@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -80,6 +81,12 @@ func Validate(cfg Config) error {
 		}
 		if limit.MaxClients != nil && *limit.MaxClients <= 0 {
 			return fmt.Errorf("server.rate_limit.max_clients must be greater than zero")
+		}
+	}
+
+	if metrics := cfg.Server.Metrics; metrics != nil {
+		if err := validateMetricsAddress(metrics.Address); err != nil {
+			return err
 		}
 	}
 
@@ -178,6 +185,22 @@ func Validate(cfg Config) error {
 		}
 	}
 
+	return nil
+}
+
+func validateMetricsAddress(address string) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("server.metrics.address must be an IP address and port: %w", err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.IsLoopback() || ip.Zone() != "" {
+		return errors.New("server.metrics.address must use a numeric loopback IP")
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return errors.New("server.metrics.address port must be between 1 and 65535")
+	}
 	return nil
 }
 

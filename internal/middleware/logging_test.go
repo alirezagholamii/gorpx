@@ -9,7 +9,55 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+type requestMetricsRecorder struct {
+	inFlight int
+	statuses []string
+}
+
+func (m *requestMetricsRecorder) RequestStarted()  { m.inFlight++ }
+func (m *requestMetricsRecorder) RequestFinished() { m.inFlight-- }
+func (m *requestMetricsRecorder) ObserveRequest(_, _, status string, _ time.Duration) {
+	m.statuses = append(m.statuses, status)
+}
+
+func TestLoggingWithMetrics(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	t.Run("flush commits implicit status", func(t *testing.T) {
+		metrics := &requestMetricsRecorder{}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Fatal(err)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		w := httptest.NewRecorder()
+		LoggingWithMetrics(handler, logger, metrics).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		if w.Code != http.StatusOK || len(metrics.statuses) != 1 || metrics.statuses[0] != "200" {
+			t.Fatalf("response status = %d, observed = %v, want 200", w.Code, metrics.statuses)
+		}
+	})
+	t.Run("aborted requests unwind without a completion", func(t *testing.T) {
+		metrics := &requestMetricsRecorder{}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			panic(http.ErrAbortHandler)
+		})
+		func() {
+			defer func() {
+				if err := recover(); err != http.ErrAbortHandler {
+					t.Errorf("panic = %v, want http.ErrAbortHandler", err)
+				}
+			}()
+			LoggingWithMetrics(handler, logger, metrics).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		}()
+		if metrics.inFlight != 0 || len(metrics.statuses) != 0 {
+			t.Fatalf("in-flight = %d, completed = %v, want both empty", metrics.inFlight, metrics.statuses)
+		}
+	})
+}
 
 func TestLogging(t *testing.T) {
 	var output bytes.Buffer

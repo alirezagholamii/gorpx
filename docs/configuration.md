@@ -43,6 +43,56 @@ Set `server.address` in the configuration file. Use `:8080` to listen on all int
 
 For local development on the host, prefer `127.0.0.1:8080` to avoid exposing the listener on external network interfaces.
 
+### Metrics
+
+With the optional `server.metrics` block present, Gorpx serves application HTTP
+and upstream health metrics at `GET /metrics` on a separate loopback listener.
+
+```yaml
+server:
+  address: "127.0.0.1:8080"
+  metrics:
+    address: "127.0.0.1:9090"
+```
+
+Omit `metrics` or set it to `null` to leave metrics disabled. An empty block
+(`metrics: {}`) selects `127.0.0.1:9090`. An explicit `address` must use a
+numeric loopback IP and a port from 1 to 65535. For IPv6, use brackets around
+the address, for example `[::1]:9090`.
+
+From Gorpx's network namespace, fetch the metrics with:
+
+```bash
+curl --fail http://127.0.0.1:9090/metrics
+```
+
+Point Prometheus at the management address. In a container, loopback is scoped
+to that container's network namespace. The endpoint uses plain HTTP and relies
+on loopback binding for access control. For remote scraping, use a separately
+managed authenticated access path. Scrapes bypass application rate limiting
+and access logging and are excluded from application HTTP metrics.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `gorpx_http_requests_total` | Counter | `route`, `method`, `status` |
+| `gorpx_http_request_duration_seconds` | Histogram | `route` |
+| `gorpx_http_requests_in_flight` | Gauge | None |
+| `gorpx_upstream_healthy` | Gauge | `route`, `upstream` |
+| `gorpx_upstream_health_checks_total` | Counter | `route`, `upstream`, `outcome` |
+
+The counter and histogram record requests whose handlers return normally. The
+gauge includes active streams and upgraded connections until the handler exits.
+Successfully hijacked connections use `status="hijacked"`.
+
+Upstream metrics are exported for routes with active health checks. The
+`upstream` label is the one-based position in the route's `upstreams` list,
+so reordering the list changes the label mapping. The health gauge starts at
+`1`, matching initial eligibility. It falls to `0` on a failed probe and
+returns to `1` after a successful probe. Both outcome counters start at zero.
+Every completed probe increments either `success` or `failure`, including
+repeated outcomes. Probe timeouts count as failures. Shutdown-canceled probes
+leave the previous gauge and counters in place.
+
 ## Docker
 
 Set `server.address` to `":8080"` so Gorpx accepts traffic on the container's

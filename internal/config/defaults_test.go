@@ -120,6 +120,19 @@ func TestApplyCustomRequestLimits(t *testing.T) {
 	}
 }
 
+func TestApplyMetricsDefaults(t *testing.T) {
+	var cfg Config
+	cfg.Server.Metrics = &Metrics{}
+
+	got := ApplyDefaults(cfg)
+	if got.Server.Metrics == nil || got.Server.Metrics.Address != "127.0.0.1:9090" {
+		t.Fatalf("metrics = %+v, want address 127.0.0.1:9090", got.Server.Metrics)
+	}
+	if cfg.Server.Metrics.Address != "" {
+		t.Fatalf("caller-owned metrics address = %q, want empty", cfg.Server.Metrics.Address)
+	}
+}
+
 func TestApplyHealthCheckDefaults(t *testing.T) {
 	health := &HealthCheck{Path: "/ready"}
 	cfg := Config{

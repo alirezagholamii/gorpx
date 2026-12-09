@@ -196,3 +196,69 @@ func TestLoadRateLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadMetrics(t *testing.T) {
+	const configWithoutMetrics = `server:
+  address: ':8080'
+  rate_limit:
+    requests_per_second: 10
+    burst: 20
+`
+	const routes = `routes:
+  - path: /api/
+    upstreams: [http://localhost:3000]
+`
+	tests := []struct {
+		name        string
+		block       string
+		wantAddress string
+		wantError   string
+	}{
+		{name: "omitted"},
+		{name: "null", block: "  metrics: null\n"},
+		{name: "empty block", block: "  metrics: {}\n", wantAddress: "127.0.0.1:9090"},
+		{name: "IPv4", block: "  metrics: {address: '127.0.0.1:9191'}\n", wantAddress: "127.0.0.1:9191"},
+		{name: "IPv6", block: "  metrics: {address: '[::1]:65535'}\n", wantAddress: "[::1]:65535"},
+		{name: "wildcard", block: "  metrics: {address: ':9090'}\n", wantError: "numeric loopback IP"},
+		{name: "non-loopback IPv4", block: "  metrics: {address: '192.0.2.1:9090'}\n", wantError: "numeric loopback IP"},
+		{name: "non-loopback IPv6", block: "  metrics: {address: '[::]:9090'}\n", wantError: "numeric loopback IP"},
+		{name: "hostname", block: "  metrics: {address: 'localhost:9090'}\n", wantError: "numeric loopback IP"},
+		{name: "IPv6 zone", block: "  metrics: {address: '[::1%lo0]:9090'}\n", wantError: "numeric loopback IP"},
+		{name: "missing port", block: "  metrics: {address: '127.0.0.1'}\n", wantError: "IP address and port"},
+		{name: "named port", block: "  metrics: {address: '127.0.0.1:http'}\n", wantError: "port must be between"},
+		{name: "zero port", block: "  metrics: {address: '127.0.0.1:0'}\n", wantError: "port must be between"},
+		{name: "port overflow", block: "  metrics: {address: '127.0.0.1:65536'}\n", wantError: "port must be between"},
+		{name: "unknown field", block: "  metrics: {listen: '127.0.0.1:9090'}\n", wantError: "field listen not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "gorpx.yaml")
+			if err := os.WriteFile(path, []byte(configWithoutMetrics+tt.block+routes), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if limit := cfg.Server.RateLimit; limit == nil || limit.RequestsPerSecond != 10 || limit.Burst != 20 {
+				t.Fatalf("rate limit = %+v, want rate 10 and burst 20", limit)
+			}
+			metrics := cfg.Server.Metrics
+			if tt.wantAddress == "" {
+				if metrics != nil {
+					t.Fatalf("metrics = %+v, want nil", metrics)
+				}
+				return
+			}
+			if metrics == nil || metrics.Address != tt.wantAddress {
+				t.Fatalf("metrics = %+v, want address %q", metrics, tt.wantAddress)
+			}
+		})
+	}
+}

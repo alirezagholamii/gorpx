@@ -15,6 +15,7 @@ type healthScheduler struct {
 	path     string
 	interval time.Duration
 	timeout  time.Duration
+	observe  func(index int, healthy bool)
 }
 
 type HealthRunner interface {
@@ -79,7 +80,11 @@ func (s *healthScheduler) monitor(
 		}
 
 		healthy := err == nil
-		if s.selector.SetHealthy(index, healthy) {
+		changed := s.selector.SetHealthy(index, healthy)
+		if s.observe != nil {
+			s.observe(index, healthy)
+		}
+		if changed {
 			slog.Info(
 				"upstream health changed",
 				"upstream", upstream.Host,

@@ -90,6 +90,16 @@ func NewWithHealth(
 	responseHeaderTimeout time.Duration,
 	hc *config.HealthCheck,
 ) (http.Handler, HealthRunner, error) {
+	return NewWithHealthObserver(targets, responseHeaderTimeout, hc, nil)
+}
+
+// NewWithHealthObserver reports each completed probe using zero-based indices.
+func NewWithHealthObserver(
+	targets []*url.URL,
+	responseHeaderTimeout time.Duration,
+	hc *config.HealthCheck,
+	observe func(index int, healthy bool),
+) (http.Handler, HealthRunner, error) {
 	selector := newRoundRobin(targets)
 	handler := newHandler(selector, responseHeaderTimeout)
 
@@ -125,6 +135,7 @@ func NewWithHealth(
 		interval,
 		timeout,
 	)
+	scheduler.observe = observe
 
 	return handler, scheduler, nil
 }

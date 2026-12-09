@@ -16,15 +16,16 @@ See the [repository map](../AGENTS.md#repository-map) for package ownership.
 
 The CLI loads a single YAML document, rejects unknown fields, applies defaults,
 and validates the configuration. It passes the configuration to
-`server.NewWithHealth`, which assembles the HTTP server and returns any health
-runners for the configured proxy routes. The CLI binds the listener, starts the
-health runners, and serves requests.
+`server.NewWithManagement`, which assembles the application server, any health
+runners for configured proxy routes, and the optional metrics server. The CLI
+binds the configured listeners before starting health runners. A bind failure
+closes any listener already bound.
 
 On interrupt or termination, the CLI stops accepting new connections and
 upgrades. In-flight HTTP requests and established upgrades share a ten-second
-grace period. Gorpx closes connections still open when the budget expires,
-including both ends of upgraded proxy sessions. On exit from serving, it
-cancels the health runners and waits for them to stop.
+grace period with the management listener. Gorpx closes connections still open
+when the budget expires, including both ends of upgraded proxy sessions. On
+exit from serving, it cancels the health runners and waits for them to stop.
 
 ## HTTP Request Lifecycle
 
@@ -66,6 +67,21 @@ dispatch and go through the existing request ID and logging middleware.
 
 See the [configuration reference](configuration.md) for route syntax, limits,
 timeouts, and health-check settings.
+
+## Observability
+
+The management server serves `GET /metrics` from a separate loopback listener
+with its own HTTP timeouts. Scrapes bypass application rate limiting and access
+logging.
+
+With metrics enabled, the application server creates a private Prometheus
+registry. HTTP instrumentation shares the access logger's request timer and
+response recorder. It uses configured route prefixes where a handler is
+selected. Requests that end before selection use `unrouted`. Streams and
+upgrades count as in flight until the handler exits. Each completed active
+probe updates the upstream eligibility gauge and increments its outcome
+counter after the scheduler updates the selector.
+[Metrics configuration](configuration.md#metrics)
 
 ## Testing
 

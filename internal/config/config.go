@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const defaultMetricsAddress = "127.0.0.1:9090"
+
 type Server struct {
 	Address           string     `yaml:"address"`
 	ReadHeaderTimeout string     `yaml:"read_header_timeout"`
@@ -14,6 +16,11 @@ type Server struct {
 	MaxHeaderBytes    int        `yaml:"max_header_bytes"`
 	MaxBodyBytes      int64      `yaml:"max_body_bytes"`
 	RateLimit         *RateLimit `yaml:"rate_limit"`
+	Metrics           *Metrics   `yaml:"metrics"`
+}
+
+type Metrics struct {
+	Address string `yaml:"address"`
 }
 
 type RateLimit struct {
