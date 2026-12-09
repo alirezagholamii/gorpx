@@ -38,7 +38,7 @@ func run() error {
 		return err
 	}
 
-	srv, runners, err := server.NewWithHealth(cfg)
+	srv, management, runners, err := server.NewWithManagement(cfg)
 	if err != nil {
 		return err
 	}
@@ -50,19 +50,30 @@ func run() error {
 	)
 	defer stop()
 
-	return serve(signalCtx, stop, srv, runners, 10*time.Second)
+	return serve(signalCtx, stop, srv, management, runners, 10*time.Second)
 }
 
 func serve(
 	signalCtx context.Context,
 	stop context.CancelFunc,
 	srv *http.Server,
+	management *http.Server,
 	runners []proxy.HealthRunner,
 	shutdownTimeout time.Duration,
 ) error {
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
+	}
+	defer listener.Close()
+
+	var managementListener net.Listener
+	if management != nil {
+		managementListener, err = net.Listen("tcp", management.Addr)
+		if err != nil {
+			return fmt.Errorf("listen for metrics on %s: %w", management.Addr, err)
+		}
+		defer managementListener.Close()
 	}
 
 	shutdown := server.TrackUpgrades(srv)
@@ -84,21 +95,34 @@ func serve(
 		wg.Wait()
 	}()
 
-	serverErr := make(chan error, 1)
+	serverCount := 1
+	if management != nil {
+		serverCount++
+	}
+	serverErr := make(chan error, serverCount)
 
-	go func() {
-		err := srv.Serve(listener)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- fmt.Errorf("HTTP server failed: %w", err)
-			return
-		}
-		serverErr <- nil
-	}()
+	start := func(name string, srv *http.Server, listener net.Listener) {
+		go func() {
+			err := srv.Serve(listener)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serverErr <- fmt.Errorf("%s server failed: %w", name, err)
+				return
+			}
+			serverErr <- nil
+		}()
+	}
 
+	start("HTTP", srv, listener)
 	slog.Info("Gorpx listening", "address", listener.Addr().String())
+	if management != nil {
+		start("metrics", management, managementListener)
+		slog.Info("Gorpx metrics listening", "address", managementListener.Addr().String())
+	}
+
+	var serveErr error
 	select {
-	case err := <-serverErr:
-		return err
+	case serveErr = <-serverErr:
+		serverCount--
 
 	case <-signalCtx.Done():
 		slog.Info("Shutting down Gorpx...")
@@ -112,11 +136,26 @@ func serve(
 	)
 	defer cancel()
 
-	if err := shutdown(shutdownCtx); err != nil {
-		return err
+	var managementDone chan error
+	if management != nil {
+		managementDone = make(chan error, 1)
+		go func() {
+			err := management.Shutdown(shutdownCtx)
+			if err != nil {
+				err = fmt.Errorf("metrics shutdown failed: %w", errors.Join(err, management.Close()))
+			}
+			managementDone <- err
+		}()
 	}
 
-	if err := <-serverErr; err != nil {
+	shutdownErr := shutdown(shutdownCtx)
+	if managementDone != nil {
+		shutdownErr = errors.Join(shutdownErr, <-managementDone)
+	}
+	for range serverCount {
+		serveErr = errors.Join(serveErr, <-serverErr)
+	}
+	if err := errors.Join(serveErr, shutdownErr); err != nil {
 		return err
 	}
 

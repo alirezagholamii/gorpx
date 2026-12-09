@@ -7,12 +7,20 @@ import (
 	"time"
 
 	"github.com/alirezagholamii/gorpx/internal/config"
+	"github.com/alirezagholamii/gorpx/internal/middleware"
 	"github.com/alirezagholamii/gorpx/internal/proxy"
 	"github.com/alirezagholamii/gorpx/internal/static"
 )
 
 func NewWithHealth(
 	routes []config.Route,
+) (http.Handler, []proxy.HealthRunner, error) {
+	return NewWithHealthMetrics(routes, nil)
+}
+
+func NewWithHealthMetrics(
+	routes []config.Route,
+	trackUpstreams func(route string, count int) func(index int, healthy bool),
 ) (http.Handler, []proxy.HealthRunner, error) {
 	mux := http.NewServeMux()
 	seen := make(map[string]bool)
@@ -50,7 +58,7 @@ func NewWithHealth(
 				)
 			}
 
-			mux.Handle(route.Path, static.New(route.Path, route.Root))
+			mux.Handle(route.Path, middleware.WithMetricRoute(route.Path, static.New(route.Path, route.Root)))
 			continue
 		}
 
@@ -92,10 +100,15 @@ func NewWithHealth(
 			responseHeaderTimeout = parsed
 		}
 
-		handler, runner, err := proxy.NewWithHealth(
+		var observe func(index int, healthy bool)
+		if route.HealthCheck != nil && trackUpstreams != nil {
+			observe = trackUpstreams(route.Path, len(targets))
+		}
+		handler, runner, err := proxy.NewWithHealthObserver(
 			targets,
 			responseHeaderTimeout,
 			route.HealthCheck,
+			observe,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf(
@@ -105,7 +118,7 @@ func NewWithHealth(
 			)
 		}
 
-		mux.Handle(route.Path, handler)
+		mux.Handle(route.Path, middleware.WithMetricRoute(route.Path, handler))
 
 		if runner != nil {
 			runners = append(runners, runner)

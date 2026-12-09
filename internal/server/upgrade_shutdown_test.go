@@ -13,12 +13,16 @@ import (
 	"time"
 
 	"github.com/alirezagholamii/gorpx/internal/config"
+	"github.com/alirezagholamii/gorpx/internal/metrics"
 )
 
 func TestIntegrationUpgradeShutdown(t *testing.T) {
 	t.Run("drains active upgrade", func(t *testing.T) {
-		client, stream, startShutdown, upstreamDone := openUpgrade(t, nil)
+		client, stream, startShutdown, upstreamDone, collector := openUpgrade(t, nil, &config.Metrics{})
 		requireUpgrade(t, stream)
+		if got := metricInFlight(t, collector); got != 1 {
+			t.Errorf("in-flight during upgrade = %v, want 1", got)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		shutdownDone := startShutdown(ctx)
@@ -45,10 +49,14 @@ func TestIntegrationUpgradeShutdown(t *testing.T) {
 		if err := awaitUpgradeResult(t, shutdownDone); err != nil {
 			t.Fatalf("graceful shutdown failed: %v", err)
 		}
+		if got := metricInFlight(t, collector); got != 0 {
+			t.Errorf("in-flight after upgrade = %v, want 0", got)
+		}
+		requireUpgradeCounterStatus(t, collector, "hijacked")
 	})
 
 	t.Run("closes upgrade at deadline", func(t *testing.T) {
-		_, stream, startShutdown, upstreamDone := openUpgrade(t, nil)
+		_, stream, startShutdown, upstreamDone, _ := openUpgrade(t, nil, nil)
 		requireUpgrade(t, stream)
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
@@ -64,7 +72,7 @@ func TestIntegrationUpgradeShutdown(t *testing.T) {
 
 	t.Run("rejects late hijack", func(t *testing.T) {
 		releaseUpgrade := make(chan struct{})
-		_, stream, startShutdown, upstreamDone := openUpgrade(t, releaseUpgrade)
+		_, stream, startShutdown, upstreamDone, collector := openUpgrade(t, releaseUpgrade, &config.Metrics{})
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		shutdownDone := startShutdown(ctx)
@@ -84,11 +92,36 @@ func TestIntegrationUpgradeShutdown(t *testing.T) {
 		if err := awaitUpgradeResult(t, shutdownDone); err != nil {
 			t.Fatalf("graceful shutdown failed: %v", err)
 		}
+		requireUpgradeCounterStatus(t, collector, "502")
 	})
 }
 
-func openUpgrade(t *testing.T, releaseUpgrade <-chan struct{}) (
-	*net.TCPConn, *bufio.Reader, func(context.Context) <-chan error, <-chan error,
+func requireUpgradeCounterStatus(t *testing.T, collector *metrics.Metrics, status string) {
+	t.Helper()
+	families, err := collector.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "gorpx_http_requests_total" {
+			continue
+		}
+		samples := family.GetMetric()
+		if len(samples) != 1 || samples[0].GetCounter().GetValue() != 1 {
+			t.Fatalf("upgrade counters = %v, want one request", samples)
+		}
+		for _, label := range samples[0].GetLabel() {
+			if label.GetName() == "status" && label.GetValue() == status {
+				return
+			}
+		}
+		t.Fatalf("upgrade labels = %v, want status %q", samples[0].GetLabel(), status)
+	}
+	t.Fatal("missing upgrade counter")
+}
+
+func openUpgrade(t *testing.T, releaseUpgrade <-chan struct{}, metricsConfig *config.Metrics) (
+	*net.TCPConn, *bufio.Reader, func(context.Context) <-chan error, <-chan error, *metrics.Metrics,
 ) {
 	t.Helper()
 	testCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -115,10 +148,10 @@ func openUpgrade(t *testing.T, releaseUpgrade <-chan struct{}) (
 	}))
 	t.Cleanup(upstream.Close)
 
-	srv, err := New(config.Config{
-		Server: config.Server{Address: "127.0.0.1:8080"},
+	srv, _, collector, err := newApplication(config.ApplyDefaults(config.Config{
+		Server: config.Server{Address: "127.0.0.1:8080", Metrics: metricsConfig},
 		Routes: []config.Route{{Path: "/upgrade/", Upstreams: []string{upstream.URL}}},
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +193,7 @@ func openUpgrade(t *testing.T, releaseUpgrade <-chan struct{}) (
 		}
 		return shutdownDone
 	}
-	return client, bufio.NewReader(client), startShutdown, upstreamDone
+	return client, bufio.NewReader(client), startShutdown, upstreamDone, collector
 }
 
 func echoUpgrade(conn net.Conn, rw *bufio.ReadWriter, deadline time.Time) error {

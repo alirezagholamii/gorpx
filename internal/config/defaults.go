@@ -34,6 +34,12 @@ func ApplyDefaults(cfg Config) Config {
 		cfg.Server.RateLimit = &updated
 	}
 
+	if metrics := cfg.Server.Metrics; metrics != nil && metrics.Address == "" {
+		updated := *metrics
+		updated.Address = defaultMetricsAddress
+		cfg.Server.Metrics = &updated
+	}
+
 	cfg.Routes = slices.Clone(cfg.Routes)
 	for i := range cfg.Routes {
 		hc := cfg.Routes[i].HealthCheck
