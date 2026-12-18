@@ -21,8 +21,18 @@ runners for configured proxy routes, and the optional metrics server. The CLI
 binds the configured listeners before starting health runners. A bind failure
 closes any listener already bound.
 
-On interrupt or termination, the CLI stops accepting new connections and
-upgrades. In-flight HTTP requests and established upgrades share a ten-second
+On Unix, a single SIGHUP worker rereads the startup path. Its one-slot signal
+channel coalesces bursts. YAML loading, process setting checks and construction
+of a replacement handler happen outside the dispatch lock. The application
+handler registers each request with the active generation under a read lock,
+then releases the lock before dispatch. Publication takes the write lock.
+Retirement cancels obsolete probes and waits for workers and registered
+requests before closing idle upstream connections. Both listeners stay open.
+
+On interrupt or termination, the CLI blocks publication under the same lock
+and stops accepting new connections and upgrades. A late candidate is discarded.
+The reload worker shares the shutdown deadline in case filesystem I/O stalls.
+In-flight HTTP requests and established upgrades share a ten-second
 grace period with the management listener. Gorpx closes connections still open
 when the budget expires, including both ends of upgraded proxy sessions. On
 exit from serving, it cancels the health runners and waits for them to stop.
@@ -37,6 +47,9 @@ Client
   |
   v
 net/http server
+  |
+  v
+Upgrade tracking -> generation dispatch
   |
   v
 Logging -> Request ID -> Body read deadline -> Body size limit
@@ -81,6 +94,12 @@ selected. Requests that end before selection use `unrouted`. Streams and
 upgrades count as in flight until the handler exits. Each completed active
 probe updates the upstream eligibility gauge and increments its outcome
 counter after the scheduler updates the selector.
+
+The process owns one registry. Each generation prepares private health gauges.
+Activation switches the gauge collection atomically and binds the new probes
+to cumulative outcome counters. A late observation from a retired worker can
+update only its own generation’s gauges. The CLI records the result of each
+completed reload, including file and validation failures.
 [Metrics configuration](configuration.md#metrics)
 
 ## Testing

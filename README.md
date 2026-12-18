@@ -13,11 +13,12 @@ Built for simplicity, Gorpx provides configurable routing, structured logging, a
 - YAML configuration
 - Static file serving
 - Structured request logging
+- [Explicit configuration reload on Unix](docs/configuration.md#configuration-reload) with SIGHUP
 - Graceful shutdown for HTTP requests and upgraded connections
 - Basic upstream error handling
 - Optional active upstream health checks
 - Optional per-IP request rate limiting ([configuration](docs/configuration.md#http-rate-limiting))
-- Optional Prometheus HTTP and upstream health metrics on a loopback listener ([configuration](docs/configuration.md#metrics))
+- Optional Prometheus HTTP, upstream health and reload metrics on a loopback listener ([configuration](docs/configuration.md#metrics))
 
 ## Getting Started
 
@@ -126,6 +127,15 @@ Gorpx will listen on `127.0.0.1:8080`.
 Requests to `/api/` are forwarded to the configured upstream. Requests to `/static/` are served from the local `public` directory.
 
 Routes preserve their incoming URL prefix when proxying. For example, `/api/users` is forwarded as `/api/users`.
+
+### Reload on Unix
+
+Save the complete YAML file at the same path. Send SIGHUP to the Gorpx process
+with `kill -HUP <pid>`, replacing `<pid>` with its process ID. Look for
+`configuration reload activated` or `configuration reload rejected` in the JSON
+logs. Existing streams and upgraded connections continue on their original
+upstreams. See [configuration reload](docs/configuration.md#configuration-reload)
+for settings that require a restart.
 
 ### Run with Docker
 

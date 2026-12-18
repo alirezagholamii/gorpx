@@ -303,3 +303,21 @@ func TestNewWithHealthValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDiscardsPartialRouter(t *testing.T) {
+	routes := []config.Route{
+		{
+			Path:        "/first/",
+			Upstreams:   []string{"http://localhost:3000"},
+			HealthCheck: &config.HealthCheck{Path: "/health", Interval: "10s", Timeout: "2s"},
+		},
+		{Path: "/second/", Upstreams: []string{"invalid"}},
+	}
+	built, err := Build(routes, nil)
+	if err == nil || !strings.Contains(err.Error(), "/second/") {
+		t.Fatalf("Build() error = %v, want failure on second route", err)
+	}
+	if built != nil {
+		t.Fatal("Build() exposed a partial router and its health runner")
+	}
+}
