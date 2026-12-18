@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -1480,4 +1481,246 @@ func backendResponse(
 
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), err
+}
+
+func TestIntegrationGenerationResources(t *testing.T) {
+	var probes atomic.Int32
+	closed := make(chan struct{}, 2)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			probes.Add(1)
+		}
+		io.WriteString(w, r.URL.Path)
+	}))
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	upstream.Start()
+	t.Cleanup(upstream.Close)
+
+	cfg := config.ApplyDefaults(config.Config{
+		Server: config.Server{Address: ":8080"},
+		Routes: []config.Route{
+			{Path: "/a/", Upstreams: []string{upstream.URL}, HealthCheck: &config.HealthCheck{}},
+			{Path: "/b/", Upstreams: []string{upstream.URL}},
+		},
+	})
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	app, _, _, err := newApplication(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := app.Handler.(*runtimeManager).current
+	t.Cleanup(gen.CloseIdleConnections)
+	if len(gen.routes.Runners) != 1 {
+		t.Fatalf("got %d health runners, want 1", len(gen.routes.Runners))
+	}
+	for _, path := range []string{"/a/item", "/b/item"} {
+		w := httptest.NewRecorder()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		gen.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		cancel()
+		if w.Code != http.StatusOK || w.Body.String() != path || w.Header().Get("X-Request-ID") == "" {
+			t.Fatalf("%s: status %d, body %q, headers %v", path, w.Code, w.Body.String(), w.Header())
+		}
+	}
+	if probes.Load() != 0 {
+		t.Fatal("health probes ran before the caller started the runner")
+	}
+	if len(closed) != 0 {
+		t.Fatal("upstream connection closed before cleanup")
+	}
+
+	gen.CloseIdleConnections()
+	deadline := time.After(3 * time.Second)
+	for i := range 2 {
+		select {
+		case <-closed:
+		case <-deadline:
+			t.Fatalf("closed %d of 2 upstream connections", i)
+		}
+	}
+}
+
+func TestIntegrationGenerationStream(t *testing.T) {
+	release := make(chan struct{})
+	firstProbe := make(chan struct{})
+	firstStopped := make(chan struct{})
+	secondProbe := make(chan struct{})
+	secondStopped := make(chan struct{})
+	probe := func(r *http.Request, started, stopped chan struct{}) {
+		close(started)
+		<-r.Context().Done()
+		close(stopped)
+	}
+	waitFor := func(event <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-event:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			probe(r, firstProbe, firstStopped)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "first\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return
+		}
+		select {
+		case <-release:
+			io.WriteString(w, "last\n")
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(first.Close)
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			probe(r, secondProbe, secondStopped)
+			return
+		}
+		io.WriteString(w, "replacement")
+	}))
+	t.Cleanup(second.Close)
+
+	cfg := config.ApplyDefaults(config.Config{
+		Server: config.Server{Address: ":8080", Metrics: &config.Metrics{}},
+		Routes: []config.Route{{Path: "/api/", Upstreams: []string{first.URL}, HealthCheck: &config.HealthCheck{Interval: "1m", Timeout: "1m"}}},
+	})
+	srv, runners, collector, err := newApplication(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := StartRuntime(srv, runners)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		manager.BeginShutdown()
+		if err := manager.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+		waitFor(secondStopped, "replacement probe to stop")
+	})
+	waitFor(firstProbe, "initial probe")
+	old := manager.current
+
+	app := httptest.NewServer(srv.Handler)
+	t.Cleanup(app.Close)
+	client := app.Client()
+	client.Timeout = 5 * time.Second
+	resp, err := client.Get(app.URL + "/api/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, len("first\n"))
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "first\n" {
+		t.Fatalf("first chunk = %q, error %v", buf, err)
+	}
+
+	path := reloadFile(t, "server: {address: ':8080', metrics: {}}\nroutes: [{path: /api/, upstreams: ['"+second.URL+"'], health_check: {interval: 1m, timeout: 1m}}]")
+	replacement, err := config.LoadForReload(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Reload(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(firstStopped, "retired probe to stop while streaming")
+	waitFor(secondProbe, "replacement probe")
+	if manager.current == old || metricInFlight(t, collector) != 1 {
+		t.Fatal("lost streaming request at publication")
+	}
+
+	newer, err := client.Get(app.URL + "/api/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(newer.Body)
+	newer.Body.Close()
+	if err != nil || newer.StatusCode != 200 || string(body) != "replacement" || newer.Header.Get("X-Request-ID") == "" {
+		t.Fatalf("new response = %d %q, error %v", newer.StatusCode, body, err)
+	}
+	close(release)
+	tail, err := io.ReadAll(resp.Body)
+	if err != nil || string(tail) != "last\n" {
+		t.Fatalf("stream tail = %q, error %v", tail, err)
+	}
+	drained := make(chan struct{})
+	go func() { manager.retiring.Wait(); close(drained) }()
+	waitFor(drained, "old generation cleanup")
+	if got := metricInFlight(t, collector); got != 0 {
+		t.Fatalf("in flight = %v, want 0", got)
+	}
+}
+
+func TestIntegrationGenerationKeepAlive(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "item"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv, _, collector, err := newApplication(config.ApplyDefaults(config.Config{
+		Server: config.Server{Address: ":8080", Metrics: &config.Metrics{}},
+		Routes: []config.Route{{Path: "/before/", Root: root}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := srv.Handler.(*runtimeManager)
+	app := httptest.NewServer(srv.Handler)
+	t.Cleanup(app.Close)
+	client := app.Client()
+	client.Timeout = 5 * time.Second
+	get := func(want int, reused bool) {
+		t.Helper()
+		var gotReuse atomic.Bool
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { gotReuse.Store(info.Reused) }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), "GET", app.URL+"/after/item", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || gotReuse.Load() != reused || (want == 200 && string(data) != "new") {
+			t.Fatalf("status %d, body %q, reused %t, error %v", resp.StatusCode, data, gotReuse.Load(), err)
+		}
+	}
+	get(404, false)
+	path := reloadFile(t, "server: {address: ':8080', metrics: {}}\nroutes: [{path: /after/, root: '"+root+"'}]")
+	next, err := prepareFromFile(manager.current, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.publish(next)
+	get(200, true)
+	families, err := collector.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests float64
+	for _, family := range families {
+		if family.GetName() == "gorpx_http_requests_total" {
+			for _, sample := range family.GetMetric() {
+				requests += sample.GetCounter().GetValue()
+			}
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("total requests = %v, want 2", requests)
+	}
 }

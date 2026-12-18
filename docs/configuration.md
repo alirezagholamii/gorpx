@@ -79,9 +79,11 @@ and access logging and are excluded from application HTTP metrics.
 | `gorpx_http_requests_in_flight` | Gauge | None |
 | `gorpx_upstream_healthy` | Gauge | `route`, `upstream` |
 | `gorpx_upstream_health_checks_total` | Counter | `route`, `upstream`, `outcome` |
+| `gorpx_config_reloads_total` | Counter | `result` |
+| `gorpx_config_last_reload_success_timestamp_seconds` | Gauge | None |
 
-The counter and histogram record requests whose handlers return normally. The
-gauge includes active streams and upgraded connections until the handler exits.
+The HTTP counter and histogram record requests whose handlers return normally.
+The in-flight gauge includes active streams and upgraded connections until the handler exits.
 Successfully hijacked connections use `status="hijacked"`.
 
 Upstream metrics are exported for routes with active health checks. The
@@ -92,6 +94,17 @@ returns to `1` after a successful probe. Both outcome counters start at zero.
 Every completed probe increments either `success` or `failure`, including
 repeated outcomes. Probe timeouts count as failures. Shutdown-canceled probes
 leave the previous gauge and counters in place.
+
+The reload counter starts at zero for both `result="success"` and
+`result="failure"`. It counts completed attempts. Startup, coalesced signals
+and attempts abandoned during shutdown do not count. The last-success gauge
+is zero until the first activation, then records Unix time in seconds.
+A rejection leaves that timestamp unchanged.
+
+HTTP counters, histograms and probe counters accumulate across reloads.
+Health gauges reflect only the active upstream positions. Reusing a route
+and position continues its counter history even if the destination changes.
+Distinct historical route labels remain in the registry until process exit.
 
 ## Docker
 
@@ -517,13 +530,52 @@ routes:
 
 Configurations that omit the timeout use the default of 15 seconds.
 
+## Configuration reload
+
+On Unix, Gorpx rereads the original `-config` path (default `gorpx.yaml`)
+when it receives SIGHUP. Other platforms require a restart. There is no file
+watcher or reload HTTP endpoint.
+
+1. Write the complete configuration. To avoid reading a partial edit, write
+   a temporary file in the same directory and rename it over the original.
+   Keep the file readable by the Gorpx process.
+2. Send `kill -HUP <pid>` to the running Gorpx process. Use its actual process
+   ID. Gorpx processes one reload at a time and keeps at most one pending
+   notification. Each attempt reads the file again.
+3. Check the JSON logs. `configuration reload validated` means the YAML passed
+   validation. Wait for `configuration reload activated` before relying on the
+   change. If you see `configuration reload rejected`, correct the file and
+   send SIGHUP again. The previous configuration continues serving requests.
+
+| Settings | Behaviour |
+|---|---|
+| All `routes` fields | Add, remove or replace routes, static roots, upstreams, response-header timeouts and health checks live |
+| `server.body_read_timeout`, `server.max_body_bytes` | Apply to newly dispatched requests |
+| `server.rate_limit` | Enable, disable or change the policy live |
+| `server.address`, `server.read_header_timeout`, `server.idle_timeout`, `server.max_header_bytes` | Restart required |
+| Enabling or disabling `server.metrics`, changing `server.metrics.address` | Restart required |
+
+A change requiring restart rejects the entire file, including any route
+changes. Gorpx compares settings after defaults and duration parsing, so
+`5s` and `5000ms` are equivalent.
+
+Both listeners stay open. New requests on existing keep-alive connections
+see the replacement. In-flight requests, streams and upgraded connections
+keep their original handlers until they finish. Old static handlers still
+read from the filesystem, so keep their files available during the transition.
+
+Each activation resets round-robin positions and initially treats all
+upstreams as eligible. A previously unhealthy upstream can receive traffic
+until its first new probe completes. Obsolete probes stop even while old
+streams remain active. Client rate-limit balances survive when all effective
+policy settings are unchanged. A changed or re-enabled policy starts fresh.
+
 ## Limitations
 
 - No automatic HTTPS or certificate management.
 - No passive upstream health checks or circuit breakers.
 - No automatic retries of failed proxied requests at the routing layer.
 - No weighted or least-connections load balancing.
-- No configuration hot reloading.
 - No URL prefix rewriting.
 - No built-in authentication or access-control system.
 
