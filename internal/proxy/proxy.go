@@ -23,10 +23,20 @@ func New(targets []*url.URL, responseHeaderTimeout time.Duration) http.Handler {
 	return newHandler(selector, responseHeaderTimeout)
 }
 
+// Handler owns the transport used to forward requests for one route.
+type Handler struct {
+	http.Handler
+	transport *http.Transport
+}
+
+func (h *Handler) CloseIdleConnections() {
+	h.transport.CloseIdleConnections()
+}
+
 func newHandler(
 	selector *roundRobin,
 	responseHeaderTimeout time.Duration,
-) http.Handler {
+) *Handler {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = responseHeaderTimeout
 
@@ -60,7 +70,7 @@ func newHandler(
 		},
 	}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target, ok := selector.Next()
 		if !ok {
 			http.Error(
@@ -83,6 +93,7 @@ func newHandler(
 
 		reverseProxy.ServeHTTP(w, r.WithContext(ctx))
 	})
+	return &Handler{Handler: handler, transport: transport}
 }
 
 func NewWithHealth(
@@ -100,11 +111,24 @@ func NewWithHealthObserver(
 	hc *config.HealthCheck,
 	observe func(index int, healthy bool),
 ) (http.Handler, HealthRunner, error) {
+	handler, runner, err := Build(targets, responseHeaderTimeout, hc, observe)
+	if err != nil {
+		return nil, nil, err
+	}
+	return handler, runner, nil
+}
+
+// Build prepares a proxy and optional runner without starting probes.
+func Build(
+	targets []*url.URL,
+	responseHeaderTimeout time.Duration,
+	hc *config.HealthCheck,
+	observe func(index int, healthy bool),
+) (*Handler, HealthRunner, error) {
 	selector := newRoundRobin(targets)
-	handler := newHandler(selector, responseHeaderTimeout)
 
 	if hc == nil {
-		return handler, nil, nil
+		return newHandler(selector, responseHeaderTimeout), nil, nil
 	}
 
 	interval, err := time.ParseDuration(hc.Interval)
@@ -137,5 +161,5 @@ func NewWithHealthObserver(
 	)
 	scheduler.observe = observe
 
-	return handler, scheduler, nil
+	return newHandler(selector, responseHeaderTimeout), scheduler, nil
 }

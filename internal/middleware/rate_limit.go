@@ -19,7 +19,8 @@ type clientBucket struct {
 	lastAdmitted time.Time
 }
 
-type rateLimiter struct {
+// RateLimiter shares a bounded client table across handlers with the same policy.
+type RateLimiter struct {
 	mu          sync.Mutex
 	clients     map[netip.Addr]*list.Element
 	byAdmission list.List // Oldest admission first. Rejections leave the order unchanged.
@@ -37,9 +38,18 @@ func RateLimit(next http.Handler, requestsPerSecond, burst, maxClients int) http
 }
 
 func rateLimit(next http.Handler, requestsPerSecond, burst, maxClients int, now func() time.Time) http.Handler {
+	return newRateLimiter(requestsPerSecond, burst, maxClients, now).Wrap(next)
+}
+
+// NewRateLimiter expects validated settings.
+func NewRateLimiter(requestsPerSecond, burst, maxClients int) *RateLimiter {
+	return newRateLimiter(requestsPerSecond, burst, maxClients, time.Now)
+}
+
+func newRateLimiter(requestsPerSecond, burst, maxClients int, now func() time.Time) *RateLimiter {
 	capacity := int64(burst) * tokenUnits
 	rate := int64(requestsPerSecond)
-	limiter := rateLimiter{
+	return &RateLimiter{
 		clients:    make(map[netip.Addr]*list.Element),
 		now:        now,
 		rate:       rate,
@@ -47,7 +57,14 @@ func rateLimit(next http.Handler, requestsPerSecond, burst, maxClients int, now 
 		refillTime: time.Duration(ceilDiv(capacity, rate)),
 		maxClients: maxClients,
 	}
+}
 
+// Matches reads only immutable policy fields.
+func (l *RateLimiter) Matches(requestsPerSecond, burst, maxClients int) bool {
+	return l.rate == int64(requestsPerSecond) && l.capacity == int64(burst)*tokenUnits && l.maxClients == maxClients
+}
+
+func (limiter *RateLimiter) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, err := netip.ParseAddrPort(r.RemoteAddr)
 		if err != nil {
@@ -71,7 +88,7 @@ func rateLimit(next http.Handler, requestsPerSecond, burst, maxClients int, now 
 	})
 }
 
-func (l *rateLimiter) admit(ip netip.Addr) (status int, retryAfter int64) {
+func (l *RateLimiter) admit(ip netip.Addr) (status int, retryAfter int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 

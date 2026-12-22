@@ -36,7 +36,7 @@ func TestServeBindFailure(t *testing.T) {
 	})
 	srv := &http.Server{Addr: occupied.Addr().String()}
 
-	err = serve(ctx, cancel, srv, nil, []proxy.HealthRunner{runner}, time.Second)
+	err = serve(ctx, cancel, srv, nil, []proxy.HealthRunner{runner}, "", time.Second)
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("serve() error = %v, want address already in use", err)
 	}
@@ -66,7 +66,7 @@ func TestServeManagementBindFailure(t *testing.T) {
 	defer cancel()
 	started := make(chan struct{})
 	runner := healthRunnerFunc(func(context.Context) { close(started) })
-	err = serve(ctx, cancel, app, management, []proxy.HealthRunner{runner}, time.Second)
+	err = serve(ctx, cancel, app, management, []proxy.HealthRunner{runner}, "", time.Second)
 	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "listen for metrics") {
 		t.Fatalf("serve() error = %v, want metrics address already in use", err)
 	}
@@ -111,7 +111,7 @@ func TestServeManagementShutdown(t *testing.T) {
 	app.RegisterOnShutdown(func() { close(appStopping) })
 	management.RegisterOnShutdown(func() { close(metricsStopping) })
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- serve(signalCtx, signal, app, management, nil, 2*time.Second) }()
+	go func() { serveDone <- serve(signalCtx, signal, app, management, nil, "", 2*time.Second) }()
 
 	var endpoint string
 	select {
@@ -210,7 +210,7 @@ func TestServeShutdownTimeout(t *testing.T) {
 
 	serveDone := make(chan error, 1)
 	go func() {
-		serveDone <- serve(signalCtx, signal, srv, nil, []proxy.HealthRunner{runner}, 0)
+		serveDone <- serve(signalCtx, signal, srv, nil, []proxy.HealthRunner{runner}, "", 0)
 	}()
 
 	var endpoint string

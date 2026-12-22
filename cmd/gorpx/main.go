@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -50,7 +49,7 @@ func run() error {
 	)
 	defer stop()
 
-	return serve(signalCtx, stop, srv, management, runners, 10*time.Second)
+	return serve(signalCtx, stop, srv, management, runners, *configPath, 10*time.Second)
 }
 
 func serve(
@@ -59,6 +58,7 @@ func serve(
 	srv *http.Server,
 	management *http.Server,
 	runners []proxy.HealthRunner,
+	configPath string,
 	shutdownTimeout time.Duration,
 ) error {
 	listener, err := net.Listen("tcp", srv.Addr)
@@ -76,23 +76,16 @@ func serve(
 		defer managementListener.Close()
 	}
 
+	runtime := server.StartRuntime(srv, runners)
 	shutdown := server.TrackUpgrades(srv)
-	healthCtx, cancelHealth := context.WithCancel(context.Background())
-
-	var wg sync.WaitGroup
-
-	for _, runner := range runners {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-			runner.Run(healthCtx)
-		}()
-	}
-
-	defer func() {
-		cancelHealth()
-		wg.Wait()
+	signals, unsubscribe := subscribeReload()
+	defer unsubscribe()
+	reloadCtx, cancelReload := context.WithCancel(signalCtx)
+	defer cancelReload()
+	reloadDone := make(chan struct{})
+	go func() {
+		defer close(reloadDone)
+		runReloadWorker(reloadCtx, signals, configPath, runtime.ObserveReload, runtime.Reload)
 	}()
 
 	serverCount := 1
@@ -128,6 +121,8 @@ func serve(
 		slog.Info("Shutting down Gorpx...")
 	}
 
+	runtime.BeginShutdown()
+	cancelReload()
 	stop()
 
 	shutdownCtx, cancel := context.WithTimeout(
@@ -149,6 +144,14 @@ func serve(
 	}
 
 	shutdownErr := shutdown(shutdownCtx)
+	shutdownErr = errors.Join(shutdownErr, runtime.Shutdown(shutdownCtx))
+	// A filesystem read can outlast cancellation. Never extend the shared
+	// shutdown deadline waiting for it. Publication is already disabled.
+	select {
+	case <-reloadDone:
+	case <-shutdownCtx.Done():
+		shutdownErr = errors.Join(shutdownErr, shutdownCtx.Err())
+	}
 	if managementDone != nil {
 		shutdownErr = errors.Join(shutdownErr, <-managementDone)
 	}

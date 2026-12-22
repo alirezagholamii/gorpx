@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -15,7 +16,7 @@ type Metrics struct {
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
 	inFlight prometheus.Gauge
-	healthy  *prometheus.GaugeVec
+	healthy  healthCollector
 	checks   *prometheus.CounterVec
 }
 
@@ -35,16 +36,13 @@ func New() *Metrics {
 			Name: "gorpx_http_requests_in_flight",
 			Help: "Number of application requests currently being handled.",
 		}),
-		healthy: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "gorpx_upstream_healthy",
-			Help: "Whether active health checks consider an upstream eligible for routing.",
-		}, []string{"route", "upstream"}),
 		checks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gorpx_upstream_health_checks_total",
 			Help: "Number of completed active upstream health checks by outcome.",
 		}, []string{"route", "upstream", "outcome"}),
 	}
-	m.Registry.MustRegister(m.requests, m.duration, m.inFlight, m.healthy, m.checks)
+	m.healthy.current.Store(newGauges())
+	m.Registry.MustRegister(m.requests, m.duration, m.inFlight, &m.healthy, m.checks)
 	return m
 }
 
@@ -68,9 +66,37 @@ func (m *Metrics) ObserveRequest(route, method, status string, duration time.Dur
 	m.duration.WithLabelValues(route).Observe(duration.Seconds())
 }
 
-// TrackUpstreams initializes the series for a route with active probes and
-// returns a recorder indexed by the scheduler's zero-based upstream position.
-func (m *Metrics) TrackUpstreams(route string, count int) func(index int, healthy bool) {
+// A scrape sees a complete set of gauges even while the active routes change.
+type healthCollector struct {
+	current atomic.Pointer[prometheus.GaugeVec]
+}
+
+func (c *healthCollector) Describe(ch chan<- *prometheus.Desc) {
+	c.current.Load().Describe(ch)
+}
+
+func (c *healthCollector) Collect(ch chan<- prometheus.Metric) {
+	c.current.Load().Collect(ch)
+}
+
+func newGauges() *prometheus.GaugeVec {
+	return prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "gorpx_upstream_healthy",
+		Help: "Whether active health checks consider an upstream eligible for routing.",
+	}, []string{"route", "upstream"})
+}
+
+// ProbeBindings owns private health gauges and defers shared counter
+// initialization until the generation is accepted.
+type ProbeBindings struct {
+	gauges  *prometheus.GaugeVec
+	pending []func(*Metrics)
+}
+
+func (b *ProbeBindings) Prepare(route string, count int) func(index int, healthy bool) {
+	if b.gauges == nil {
+		b.gauges = newGauges()
+	}
 	series := make([]struct {
 		gauge            prometheus.Gauge
 		success, failure prometheus.Counter
@@ -78,10 +104,12 @@ func (m *Metrics) TrackUpstreams(route string, count int) func(index int, health
 	route = routeLabel(route)
 	for i := range series {
 		upstream := strconv.Itoa(i + 1)
-		series[i].gauge = m.healthy.WithLabelValues(route, upstream)
+		series[i].gauge = b.gauges.WithLabelValues(route, upstream)
 		series[i].gauge.Set(1)
-		series[i].success = m.checks.WithLabelValues(route, upstream, "success")
-		series[i].failure = m.checks.WithLabelValues(route, upstream, "failure")
+		b.pending = append(b.pending, func(m *Metrics) {
+			series[i].success = m.checks.WithLabelValues(route, upstream, "success")
+			series[i].failure = m.checks.WithLabelValues(route, upstream, "failure")
+		})
 	}
 	return func(index int, healthy bool) {
 		sample := series[index]
@@ -101,4 +129,41 @@ func routeLabel(route string) string {
 	}
 	// Route configuration permits non-UTF-8 bytes but forbids literal percent escapes.
 	return (&url.URL{Path: route}).EscapedPath()
+}
+
+// Activate runs once before starting the associated probe goroutines.
+// Late observations retain their old gauges and share cumulative counters.
+func (b *ProbeBindings) Activate(m *Metrics) {
+	for _, bind := range b.pending {
+		bind(m)
+	}
+	b.pending = nil
+	if b.gauges == nil {
+		b.gauges = newGauges()
+	}
+	m.healthy.current.Store(b.gauges)
+}
+
+// RegisterReloads installs process-wide reload metrics once at runtime startup.
+// The returned recorder accepts completed attempts only.
+func (m *Metrics) RegisterReloads() func(bool) {
+	attempts := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gorpx_config_reloads_total",
+		Help: "Number of completed configuration reload attempts by result.",
+	}, []string{"result"})
+	last := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "gorpx_config_last_reload_success_timestamp_seconds",
+		Help: "Unix timestamp of the last successful configuration reload, or zero before the first success.",
+	})
+	success := attempts.WithLabelValues("success")
+	failure := attempts.WithLabelValues("failure")
+	m.Registry.MustRegister(attempts, last)
+	return func(activated bool) {
+		if activated {
+			last.SetToCurrentTime()
+			success.Inc()
+		} else {
+			failure.Inc()
+		}
+	}
 }
